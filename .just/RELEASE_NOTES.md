@@ -15,9 +15,11 @@ anywhere to leak or rotate.
 
 - **`just coverage` (new recipe)** - runs the seed-corpus suite under
   [kcov](https://simonkagstrom.github.io/kcov/) and flattens the Cobertura
-  report to `coverage/cobertura.xml`. Uses host kcov when installed
-  (`brew install kcov`); falls back to a digest-pinned `kcov/kcov` docker
-  image because ubuntu-latest has no kcov apt package
+  report to `coverage/cobertura.xml`. Requires host kcov (`brew install
+  kcov` on macOS); CI installs it by copying the binary out of the
+  digest-pinned `kcov/kcov` docker image, since ubuntu-latest has no kcov
+  apt package, and runs it natively so the suite executes in the job's
+  own bash/jq environment, exactly like `just test`
 - **Coverage scoping** - `--include-path` limits the report to `gh-amp`
   itself, so the seed corpus' pure-function coverage (about 13% to start)
   is the honest number over the interactive review flows that cannot run

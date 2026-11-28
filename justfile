@@ -43,46 +43,27 @@ test:
 	bash .just/lib/gh-amp-test.sh
 
 # generate a kcov coverage report for the function test suite
-# (writes coverage/cobertura.xml; uses host kcov when installed, else the
-# pinned kcov docker image - ubuntu-latest has no kcov apt package)
+# (writes coverage/cobertura.xml; requires kcov - `brew install kcov` on
+# macOS; CI installs it from the digest-pinned kcov/kcov image)
 [group('Quality')]
 coverage:
 	#!/usr/bin/env bash
 	set -euo pipefail
 
-	# kcov/kcov "latest" (Debian) as pushed 2026-04-02; there is no version
-	# tag newer than v42 (2023), so the digest is the only honest pin -
-	# refresh with: docker manifest inspect kcov/kcov:latest
-	readonly KCOV_IMAGE="kcov/kcov@sha256:481289ae32e55e5b733019515acd10948a4f76dfed381765577db909664fc603"
-
-	# start clean: kcov names per-run subdirectories after the script's
-	# path hash, so stale reports from earlier (host vs docker) runs could
-	# otherwise shadow the current one
-	rm -rf coverage
-
-	if command -v kcov >/dev/null 2>&1; then
-		kcov --dump-summary --include-path="$PWD/gh-amp" coverage .just/lib/gh-amp-test.sh
-	else
-		echo "{{BLUE}}kcov not installed; using the pinned docker image (seccomp=unconfined per kcov's ptrace needs)...{{NORMAL}}"
-		# the image's CMD is /usr/local/bin/kcov, but docker run replaces
-		# CMD (there is no ENTRYPOINT), so kcov itself must lead the
-		# container command - args alone would be exec'd as a program;
-		# --user keeps the reports owned by the invoking user instead of
-		# container root (bash tracing needs no ptrace, so kcov still
-		# works unprivileged)
-		docker run --rm \
-			--user "$(id -u):$(id -g)" \
-			--volume "$PWD:/source" \
-			--security-opt seccomp=unconfined \
-			"$KCOV_IMAGE" \
-			kcov --dump-summary --include-path=/source/gh-amp \
-			/source/coverage \
-			/source/.just/lib/gh-amp-test.sh
+	if ! command -v kcov >/dev/null 2>&1; then
+		echo "{{RED}}kcov not found. Install it with: brew install kcov{{NORMAL}}" >&2
+		exit 1
 	fi
 
-	# kcov writes coverage/<script>.<path-hash>/cobertura.xml - the hash
-	# varies with the script's absolute path (docker mounts differ from
-	# host runs), so flatten to one stable artifact for the Codecov upload.
+	# start clean: kcov names per-run subdirectories after the script's
+	# path hash, so stale reports from earlier runs could otherwise
+	# shadow the current one
+	rm -rf coverage
+
+	kcov --dump-summary --include-path="$PWD/gh-amp" coverage .just/lib/gh-amp-test.sh
+
+	# kcov writes coverage/<script>.<path-hash>/cobertura.xml; flatten to
+	# one stable artifact for the Codecov upload
 	report="$(find coverage -mindepth 2 -maxdepth 2 -name cobertura.xml -print -quit)"
 	if [[ -z "$report" ]]; then
 		echo "{{RED}}kcov produced no cobertura.xml under coverage/{{NORMAL}}" >&2

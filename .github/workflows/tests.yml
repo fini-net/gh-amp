@@ -38,10 +38,25 @@ jobs:
       - name: Function tests (fuzz seed corpus)
         run: just test
 
-      # kcov coverage over the same seed-corpus run; ubuntu-latest has no
-      # kcov apt package, so the recipe falls back to the digest-pinned
-      # kcov/kcov docker image and flattens the report to
-      # coverage/cobertura.xml
+      # kcov is not in ubuntu's apt archive (dropped after 22.04), so copy
+      # the binary out of the digest-pinned kcov/kcov image instead of
+      # building from source - its bash helpers are embedded in the
+      # binary, so this is self-contained. Running kcov natively (rather
+      # than executing the suite inside the container) keeps the suite in
+      # this job's own bash/jq environment, exactly like `just test` above.
+      # Digest is kcov/kcov "latest" (Debian) as pushed 2026-04-02; there
+      # is no version tag newer than v42 (2023), so the digest is the only
+      # honest pin - refresh with: docker manifest inspect kcov/kcov:latest
+      - name: Install kcov
+        run: |
+          sudo apt-get install -y binutils-dev libcurl4 libdw1 zlib1g
+          mkdir -p /tmp/kcov-bin
+          cid="$(docker create kcov/kcov@sha256:481289ae32e55e5b733019515acd10948a4f76dfed381765577db909664fc603)"
+          docker cp "$cid":/usr/local/bin/. /tmp/kcov-bin/
+          docker rm "$cid" >/dev/null
+          sudo install -m 0755 /tmp/kcov-bin/kcov* /usr/local/bin/
+          kcov --version
+
       - name: Coverage
         run: just coverage
 

@@ -52,8 +52,8 @@ Key functions and their roles:
   time-boxed burst (default 30s), fixed seed for reproducibility
 - `just coverage` - Run the function test suite under kcov and flatten the
   Cobertura report to `coverage/cobertura.xml` (scoped to `gh-amp` only);
-  uses host kcov when installed (`brew install kcov`), else a
-  digest-pinned `kcov/kcov` docker image
+  requires kcov (`brew install kcov` on macOS; CI copies the binary out
+  of the digest-pinned `kcov/kcov` image)
 
 The test suite sources the `gh-amp` script (its `main()` is guarded to run
 only when executed, not sourced) and asserts invariants on the functions
