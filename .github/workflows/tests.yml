@@ -15,6 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write # mint the OIDC token for the codecov upload below
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
@@ -36,3 +37,32 @@ jobs:
 
       - name: Function tests (fuzz seed corpus)
         run: just test
+
+      # kcov coverage over the same seed-corpus run; ubuntu-latest has no
+      # kcov apt package, so the recipe falls back to the digest-pinned
+      # kcov/kcov docker image and flattens the report to
+      # coverage/cobertura.xml
+      - name: Coverage
+        run: just coverage
+
+      # publishes the coverage report that the README badge links to,
+      # authenticating with a short-lived GitHub OIDC token (audience
+      # codecov.io) instead of a long-lived static upload secret
+      - name: Upload coverage to Codecov
+        # fork PRs and Dependabot PRs can't mint OIDC tokens (GitHub won't
+        # grant id-token: write there - it treats Dependabot pull_request
+        # runs like forks even though its branches live in this repo), so
+        # the upload can't authenticate there - skip the doomed attempt;
+        # same-repo PRs (incl. Renovate) and pushes to main still run
+        if: (github.event.pull_request.head.repo.full_name == github.repository || github.event_name == 'push') && github.actor != 'dependabot[bot]'
+        # fail_ci_if_error: a broken upload (codecov.io outage, etc) reds
+        # the CI / test check so gh observer reports it and the README
+        # badge can't silently go stale; it does not block merging - main
+        # has no required status checks - but if that ever changes, a
+        # codecov.io outage would then block merges
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: coverage/cobertura.xml
+          use_oidc: true
+          fail_ci_if_error: true
+          disable_search: true

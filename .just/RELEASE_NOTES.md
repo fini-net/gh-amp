@@ -4,6 +4,37 @@ This file tracks the evolution of the Git/GitHub workflow automation module.
 
 ## November 2026 - Trust, but verify
 
+### Codecov coverage via kcov and OIDC (2026-11-28)
+
+The Tests job now publishes code coverage to
+[codecov.io](https://codecov.io/gh/fini-net/gh-amp), following the pattern
+gh-observer adopted: the upload authenticates with a short-lived GitHub
+OIDC token (audience codecov.io, minted via `id-token: write` because the
+Codecov GitHub App is installed), so there is no `CODECOV_TOKEN` secret
+anywhere to leak or rotate.
+
+- **`just coverage` (new recipe)** - runs the seed-corpus suite under
+  [kcov](https://simonkagstrom.github.io/kcov/) and flattens the Cobertura
+  report to `coverage/cobertura.xml`. Uses host kcov when installed
+  (`brew install kcov`); falls back to a digest-pinned `kcov/kcov` docker
+  image because ubuntu-latest has no kcov apt package
+- **Coverage scoping** - `--include-path` limits the report to `gh-amp`
+  itself, so the seed corpus' pure-function coverage (about 13% to start)
+  is the honest number over the interactive review flows that cannot run
+  under unit tests
+- **Probe hardening** - the "main() dormant when sourced" probe now scrubs
+  `BASH_ENV`/`PS4`/`BASH_XTRACEFD` for its child shell: kcov's BASH_ENV
+  helper re-arms xtrace in every child, and in a `bash -c` child
+  BASH_SOURCE is unbound, so the traced PS4 expansion dies once the
+  sourced gh-amp arms `set -euo pipefail` (SHELLOPTS, which carries the
+  inherited xtrace, is readonly so it cannot be scrubbed - emptying PS4
+  neutralizes it instead)
+- **Status checks** - `codecov.yml` keeps the patch check informational
+  (its floating target would punish every PR touching the interactive
+  code); `fail_ci_if_error: true` keeps the README badge from silently
+  going stale, and fork/Dependabot PRs (which cannot mint OIDC tokens)
+  skip the doomed upload attempt
+
 ### Signed release workflow with dual provenance (2026-11-23)
 
 Releases now ship signed assets with verifiable provenance, following the

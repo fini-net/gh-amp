@@ -14,6 +14,10 @@
 # Output of the go coverage tool, specifically when used with LiteIDE
 *.out
 
+# kcov coverage output from `just coverage` (flattened report artifact
+# is coverage/cobertura.xml; kcov also writes per-run subdirectories)
+/coverage
+
 # Go workspace file
 go.work
 go.work.sum
