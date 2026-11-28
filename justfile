@@ -42,6 +42,39 @@ test:
 	shellcheck -x -s bash .just/lib/gh-amp-test.sh .just/lib/gh-amp-fuzz.sh
 	bash .just/lib/gh-amp-test.sh
 
+# generate a kcov coverage report for the function test suite
+# (writes coverage/cobertura.xml; requires kcov - `brew install kcov` on
+# macOS; CI installs it from the digest-pinned kcov/kcov image)
+[group('Quality')]
+coverage:
+	#!/usr/bin/env bash
+	set -euo pipefail
+
+	if ! command -v kcov >/dev/null 2>&1; then
+		echo "{{RED}}kcov not found. Install it with: brew install kcov{{NORMAL}}" >&2
+		exit 1
+	fi
+
+	# start clean: kcov names per-run subdirectories after the script's
+	# path hash, so stale reports from earlier runs could otherwise
+	# shadow the current one
+	rm -rf coverage
+
+	kcov --dump-summary --include-path="$PWD/gh-amp" coverage .just/lib/gh-amp-test.sh
+
+	# kcov writes coverage/<script>.<path-hash>/cobertura.xml; flatten to
+	# one stable artifact for the Codecov upload. kcov-merged/ is only for
+	# --merge runs and stays empty here, but exclude it anyway so the
+	# selection stays deterministic if that ever changes
+	report="$(find coverage -mindepth 2 -maxdepth 2 -name cobertura.xml \
+		-not -path '*/kcov-merged/*' -print -quit)"
+	if [[ -z "$report" ]]; then
+		echo "{{RED}}kcov produced no cobertura.xml under coverage/{{NORMAL}}" >&2
+		exit 1
+	fi
+	cp "$report" coverage/cobertura.xml
+	echo "{{GREEN}}Coverage report: coverage/cobertura.xml{{NORMAL}}"
+
 # fuzz the gh-amp helpers for a time-boxed burst (opt-in; `just test`
 # always runs the seed corpus, this explores deeper)
 [group('Quality')]

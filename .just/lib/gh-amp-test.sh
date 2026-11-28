@@ -529,7 +529,21 @@ test_sourceable() {
     #    and make declare -F main vacuously true.
     local ok=true
     local probe
-    probe="$(bash -c 'source "$1" --version; echo SOURCED-OK' probe "$AMP" 2>/dev/null)" || ok=false
+    # Coverage tooling like kcov traces bash by exporting BASH_ENV (a
+    # startup helper that re-arms PS4/xtrace in every child shell) and
+    # PS4='kcov@${BASH_SOURCE}@...'. In a `bash -c` child BASH_SOURCE is
+    # unbound, so once the sourced gh-amp arms `set -euo pipefail`, the
+    # next trace expansion dies with "BASH_SOURCE: unbound variable" and
+    # errexit kills the child before it can print SOURCED-OK. Scrub those
+    # so the probe tests gh-amp's guard against a clean shell, not
+    # whatever tracer happened to wrap the suite: BASH_ENV='' keeps the
+    # helper out of the child, and PS4='' keeps the xtrace that
+    # SHELLOPTS still carries (SHELLOPTS is readonly, so it cannot be
+    # scrubbed with a prefix assignment) from expanding BASH_SOURCE.
+    # Plain (untraced) runs are unaffected: none of these variables are
+    # set outside a coverage run.
+    probe="$(BASH_ENV='' PS4='' BASH_XTRACEFD='' \
+        bash -c 'source "$1" --version; echo SOURCED-OK' probe "$AMP" 2>/dev/null)" || ok=false
     if [[ "$probe" != "SOURCED-OK" ]]; then
         echo "    sourcing gh-amp ran main() or failed; probe output: $(printf '%q' "$probe")"
         ok=false

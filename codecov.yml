@@ -1,0 +1,20 @@
+# Codecov status configuration.
+#
+# The patch check's target floats with the base branch's coverage, and the
+# seed-corpus suite only covers gh-amp's pure functions (sanitize, the
+# menu/repo/status helpers) while the bulk of the script is the
+# interactive select/review flows that cannot run under unit tests. A
+# floating patch target would punish any PR touching the interactive code
+# even when its new pure-function logic is fully tested -- a status check
+# that's always red on those PRs is one we learn to ignore, defeating the
+# point of adopting coverage. Keep the patch check visible but
+# informational: codecov still reports patch coverage on every PR as an
+# annotation, it just can't fail.
+#
+# The project status keeps its default (target: auto), which tracks the
+# overall coverage trend against main.
+coverage:
+  status:
+    patch:
+      default:
+        informational: true

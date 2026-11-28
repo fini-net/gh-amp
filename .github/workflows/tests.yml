@@ -15,6 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write # mint the OIDC token for the codecov upload below
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
@@ -36,3 +37,49 @@ jobs:
 
       - name: Function tests (fuzz seed corpus)
         run: just test
+
+      # kcov is not in ubuntu's apt archive (dropped after 22.04), so copy
+      # the binary out of the digest-pinned kcov/kcov image instead of
+      # building from source - its bash helpers are embedded in the
+      # binary, so this is self-contained. Running kcov natively (rather
+      # than executing the suite inside the container) keeps the suite in
+      # this job's own bash/jq environment, exactly like `just test` above.
+      # Digest is kcov/kcov "latest" (Debian) as pushed 2026-04-02; there
+      # is no version tag newer than v42 (2023), so the digest is the only
+      # honest pin - refresh with: docker manifest inspect kcov/kcov:latest
+      # (a failure right after a refresh usually means ABI drift between
+      # the Debian-built binary and the runner's libdw/libbfd/libcurl)
+      - name: Install kcov
+        run: |
+          sudo apt-get install -y binutils-dev libcurl4 libdw1 zlib1g
+          mkdir -p /tmp/kcov-bin
+          cid="$(docker create kcov/kcov@sha256:481289ae32e55e5b733019515acd10948a4f76dfed381765577db909664fc603)"
+          docker cp "$cid":/usr/local/bin/. /tmp/kcov-bin/
+          docker rm "$cid" >/dev/null
+          sudo install -m 0755 /tmp/kcov-bin/kcov* /usr/local/bin/
+          kcov --version
+
+      - name: Coverage
+        run: just coverage
+
+      # publishes the coverage report that the README badge links to,
+      # authenticating with a short-lived GitHub OIDC token (audience
+      # codecov.io) instead of a long-lived static upload secret
+      - name: Upload coverage to Codecov
+        # fork PRs and Dependabot PRs can't mint OIDC tokens (GitHub won't
+        # grant id-token: write there - it treats Dependabot pull_request
+        # runs like forks even though its branches live in this repo), so
+        # the upload can't authenticate there - skip the doomed attempt;
+        # same-repo PRs (incl. Renovate) and pushes to main still run
+        if: (github.event.pull_request.head.repo.full_name == github.repository || github.event_name == 'push') && github.actor != 'dependabot[bot]'
+        # fail_ci_if_error: a broken upload (codecov.io outage, etc) reds
+        # the CI / test check so gh observer reports it and the README
+        # badge can't silently go stale; it does not block merging - main
+        # has no required status checks - but if that ever changes, a
+        # codecov.io outage would then block merges
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: coverage/cobertura.xml
+          use_oidc: true
+          fail_ci_if_error: true
+          disable_search: true
