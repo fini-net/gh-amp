@@ -59,11 +59,14 @@ coverage:
 		kcov --dump-summary --include-path="$PWD/gh-amp" coverage .just/lib/gh-amp-test.sh
 	else
 		echo "{{BLUE}}kcov not installed; using the pinned docker image (seccomp=unconfined per kcov's ptrace needs)...{{NORMAL}}"
+		# the image's CMD is /usr/local/bin/kcov, but docker run replaces
+		# CMD (there is no ENTRYPOINT), so kcov itself must lead the
+		# container command - args alone would be exec'd as a program
 		docker run --rm \
 			--volume "$PWD:/source" \
 			--security-opt seccomp=unconfined \
 			"$KCOV_IMAGE" \
-			--dump-summary --include-path=/source/gh-amp \
+			kcov --dump-summary --include-path=/source/gh-amp \
 			/source/coverage \
 			/source/.just/lib/gh-amp-test.sh
 	fi
