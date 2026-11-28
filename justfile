@@ -63,8 +63,11 @@ coverage:
 	kcov --dump-summary --include-path="$PWD/gh-amp" coverage .just/lib/gh-amp-test.sh
 
 	# kcov writes coverage/<script>.<path-hash>/cobertura.xml; flatten to
-	# one stable artifact for the Codecov upload
-	report="$(find coverage -mindepth 2 -maxdepth 2 -name cobertura.xml -print -quit)"
+	# one stable artifact for the Codecov upload. kcov-merged/ is only for
+	# --merge runs and stays empty here, but exclude it anyway so the
+	# selection stays deterministic if that ever changes
+	report="$(find coverage -mindepth 2 -maxdepth 2 -name cobertura.xml \
+		-not -path '*/kcov-merged/*' -print -quit)"
 	if [[ -z "$report" ]]; then
 		echo "{{RED}}kcov produced no cobertura.xml under coverage/{{NORMAL}}" >&2
 		exit 1
