@@ -55,14 +55,23 @@ coverage:
 	# refresh with: docker manifest inspect kcov/kcov:latest
 	readonly KCOV_IMAGE="kcov/kcov@sha256:481289ae32e55e5b733019515acd10948a4f76dfed381765577db909664fc603"
 
+	# start clean: kcov names per-run subdirectories after the script's
+	# path hash, so stale reports from earlier (host vs docker) runs could
+	# otherwise shadow the current one
+	rm -rf coverage
+
 	if command -v kcov >/dev/null 2>&1; then
 		kcov --dump-summary --include-path="$PWD/gh-amp" coverage .just/lib/gh-amp-test.sh
 	else
 		echo "{{BLUE}}kcov not installed; using the pinned docker image (seccomp=unconfined per kcov's ptrace needs)...{{NORMAL}}"
 		# the image's CMD is /usr/local/bin/kcov, but docker run replaces
 		# CMD (there is no ENTRYPOINT), so kcov itself must lead the
-		# container command - args alone would be exec'd as a program
+		# container command - args alone would be exec'd as a program;
+		# --user keeps the reports owned by the invoking user instead of
+		# container root (bash tracing needs no ptrace, so kcov still
+		# works unprivileged)
 		docker run --rm \
+			--user "$(id -u):$(id -g)" \
 			--volume "$PWD:/source" \
 			--security-opt seccomp=unconfined \
 			"$KCOV_IMAGE" \

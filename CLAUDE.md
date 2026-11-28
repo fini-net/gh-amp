@@ -50,6 +50,10 @@ Key functions and their roles:
   seed corpus for the fuzz targets; also shellchecks the test scripts
 - `just fuzz [time]` - Opt-in randomized fuzzing of the gh-amp helpers for a
   time-boxed burst (default 30s), fixed seed for reproducibility
+- `just coverage` - Run the function test suite under kcov and flatten the
+  Cobertura report to `coverage/cobertura.xml` (scoped to `gh-amp` only);
+  uses host kcov when installed (`brew install kcov`), else a
+  digest-pinned `kcov/kcov` docker image
 
 The test suite sources the `gh-amp` script (its `main()` is guarded to run
 only when executed, not sourced) and asserts invariants on the functions
@@ -67,8 +71,12 @@ out as a sibling):
 - `just test_list` - Run `gh amp list` against gh-observer repo
 - `just test_review` - Run `gh amp review` against gh-observer repo
 
-CI (`.github/workflows/tests.yml`) runs `just shellcheck-amp` and `just test`
-on push to main and on PRs.
+CI (`.github/workflows/tests.yml`) runs `just shellcheck-amp`, `just test`,
+and `just coverage` on push to main and on PRs, and uploads the report to
+codecov.io with OIDC authentication (`use_oidc: true`, no upload token; the
+Codecov GitHub App must be installed). Fork and Dependabot PRs cannot mint
+OIDC tokens, so the upload step is skipped there. Coverage status behavior
+lives in `codecov.yml` (patch check informational).
 
 Install all development prerequisites with `.just/lib/install-prerequisites.sh`.
 
@@ -204,7 +212,8 @@ Workflows in `.github/workflows/`:
 - **dependency-review.yml** - Scans PR dependency changes for known vulnerabilities
 - **markdownlint.yml** - Enforces markdown standards using `markdownlint-cli2`
 - **scorecards.yml** - OSSF Scorecard supply-chain security analysis
-- **tests.yml** - Runs shellcheck and the function test suite (fuzz seed corpus)
+- **tests.yml** - Runs shellcheck, the function test suite (fuzz seed
+  corpus), kcov coverage, and the Codecov upload (OIDC, no token secret)
 - **zizmor.yml** - GHA security analysis with zizmor
 
 ### Markdown linting
