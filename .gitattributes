@@ -103,3 +103,5 @@
 
 # treat "just" as vendored so it doesn't count toward the source on the github page
 /.just/**  linguist-vendored
+# but keep custom stuff
+/.just/lib/gh-amp-*.sh linguist-vendored=false
