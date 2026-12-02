@@ -205,7 +205,7 @@ Workflows in `.github/workflows/`:
 
 - **actionlint.yml** - Lints GitHub Actions workflow files
 - **auto-assign.yml** - Automatically assigns issues/PRs to `chicks-net`
-- **checkov.yml** - Security scanning for GitHub Actions (continues on error, outputs SARIF)
+- **checkov.yml** - Security scanning for GitHub Actions (hard CI gate, outputs SARIF)
 - **claude-code-review.yml** - Claude AI review automation
 - **claude.yml** - Claude Code interactive integration (issue/PR comment triggers)
 - **cue-verify.yml** - Validates `.repo.toml` format and flags

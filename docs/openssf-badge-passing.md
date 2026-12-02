@@ -3,8 +3,10 @@
 This is a copy-paste companion for working through the badge form for
 `gh-amp` at <https://www.bestpractices.dev/>, modeled on
 [gh-observer's passing companion](https://github.com/fini-net/gh-observer/blob/main/docs/openssf-badge-passing.md).
-Unlike gh-observer, gh-amp has no badge entry yet — so step one is adding
-the project (see below), not just clicking Edit.
+Like gh-observer, gh-amp now has a badge entry — project
+[17377](https://www.bestpractices.dev/projects/17377), currently
+passing — so step one is opening it and clicking **Edit**, not adding
+the project.
 
 The goal here is the classic **passing** badge and nothing beyond it.
 Silver is deliberately out of scope: several silver criteria (bus factor,
@@ -29,11 +31,11 @@ the official `criteria/criteria.yml` in the ossf/best-practices-badge repo
 
 - Log in at <https://www.bestpractices.dev/> using a GitHub account with
   admin rights on `fini-net/gh-amp` (BadgeApp checks your rights before it
-  lets you claim the entry). Click **Add New Project**, paste
-  `https://github.com/fini-net/gh-amp`, and it will pre-fill name,
-  description, and license from the GitHub API — sanity-check those
-  against the table below, then click **Edit** to work through the
-  criteria.
+  lets you edit the entry). The entry exists as
+  <https://www.bestpractices.dev/projects/17377> — open it and click
+  **Edit** to work through the criteria. (The original run created it via
+  **Add New Project**, which pre-filled name, description, and license
+  from the GitHub API; the table below records what was entered.)
 - The passing tier has 67 criteria in six sections: Basics (13), Change
   Control (9), Reporting (8), Quality (13), Security (16), Analysis (8).
   The section counters (`0/13`, etc.) tell you what's left.
@@ -42,6 +44,11 @@ the official `criteria/criteria.yml` in the ossf/best-practices-badge repo
   MUST NOT criteria Met, all SHOULD criteria Met *or* Unmet with a
   justification, and all SUGGESTED criteria at least answered (Met,
   Unmet, or Future).
+- Table rows labeled "(MUST, N/A)" or "(SHOULD, N/A)" are criteria where
+  the form *offers* a not-applicable answer but gh-amp genuinely meets
+  them, so they are answered **Met** anyway. N/A is saved for criteria
+  that truly don't apply — the crypto subsection, criterion 22,
+  criterion 30, and criterion 65.
 - Many criteria have a URL field — paste the evidence link exactly where
   this doc says `(URL)`. Bare `blob/main/...` paths here are relative to
   <https://github.com/fini-net/gh-amp/>; use those so they stay stable.
@@ -177,9 +184,9 @@ self-certified, so honesty is the whole product:
 - **13 `maintained`** — six releases through v0.6 (latest 2026-11-23) and
   commits within days of writing; comfortably Met.
 - **25 `report_responses` / 26 `enhancement_responses`** — eight issues
-  filed to date, all closed, most by the PR that fixed them. Scan the
-  list; if something open and unanswered has appeared since, answer or
-  fix it first.
+  filed to date, all closed, most by the PR that fixed them. Recount
+  with `gh issue list --state all` and scan the list; if something open
+  and unanswered has appeared since, answer or fix it first.
 - **30 `vulnerability_report_response`** — N/A only holds while no one has
   reported a vulnerability in the last 6 months. If someone did, the
   initial response must have been within 14 days.
@@ -191,6 +198,10 @@ self-certified, so honesty is the whole product:
   the next section). Re-read the list and confirm nothing new has been
   promoted to a medium-or-higher exploitable product vulnerability
   before answering.
+- **34 `test`** — the justification hard-codes the suite size ("13 test
+  functions" at writing time). Recount with
+  `grep -c '^test_' .just/lib/gh-amp-test.sh` before re-pasting, or drop
+  the number from the justification.
 - **36 `test_most`** — answered Unmet above, which is fine: SUGGESTED
   criteria only need an answer, and the justification tells the truth
   about where the coverage actually is. Glance at the Codecov badge for
@@ -199,24 +210,17 @@ self-certified, so honesty is the whole product:
 
 ## Fix these before you submit
 
-Nothing here blocks the badge — every MUST is Met or legitimately N/A —
-but tidy these up so the evidence you paste stays honest:
+Nothing here blocked the badge — every MUST was Met or legitimately
+N/A — and two of the three tidy-ups below ship with this doc's own PR;
+the third stays on the list:
 
-- **CONTRIBUTING.md never mentions the test suite.** Criteria 34, 38, and
-  40 pass today via CI, the justfile, and the PR template, but a two-line
-  Testing section would make that visible to humans too:
+- **CONTRIBUTING.md never mentioned the test suite.** *(Addressed in
+  the same PR as this doc.)* Criteria 34, 38, and 40 passed via CI, the
+  justfile, and the PR template regardless, but the new Testing section
+  in `blob/main/.github/CONTRIBUTING.md` makes the test story visible
+  to humans too.
 
-  ```markdown
-  ## Testing
-
-  - `just test` runs the function test suite (also the seed corpus for
-    the fuzz targets); `just fuzz [time]` runs the fuzzer; `just
-    coverage` produces the kcov report.
-  - Changes to the functions that parse or display untrusted input should
-    add or update function tests.
-  ```
-
-- **Open workflow-posture alerts.** The
+- **Open workflow-posture alerts.** *(Still open.)* The
   [code scanning tab](https://github.com/fini-net/gh-amp/security/code-scanning)
   carries open zizmor/Scorecard findings: a few `artipacked`
   (persist-credentials) cases, SHA-pinning gaps outside the release
@@ -227,11 +231,12 @@ but tidy these up so the evidence you paste stays honest:
   release workflow, so don't over-extend it on the form. Amusingly, one
   open Scorecard alert is `CIIBestPracticesID` — Scorecard checking for
   this very badge; it closes itself once the badge exists.
-- **Stale CLAUDE.md line about checkov.** CLAUDE.md describes checkov as
+- **Stale CLAUDE.md line about checkov.** *(Addressed in the same PR as
+  this doc.)* CLAUDE.md used to describe checkov as
   "continues on error" — the workflow actually hard-fails (no
   `continue-on-error`, no `soft_fail`; the comment in checkov.yml says
   passing security checks are required). That's good news for the form
-  (it's a real gate, cite it as one); fix the stale line so nobody
+  (it's a real gate, cite it as one); the line is fixed so nobody
   mis-cites it later.
 
 ## After you submit
