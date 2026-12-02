@@ -106,3 +106,11 @@ Available recipes:
     utcdate                  # print UTC date in ISO format
 Your justfile is waiting for more scripts and snippets
 ```
+
+## Testing
+
+- `just test` runs the function test suite (also the seed corpus for
+  the fuzz targets); `just fuzz [time]` runs the fuzzer; `just coverage`
+  produces the kcov report.
+- Changes to the functions that parse or display untrusted input should
+  add or update function tests.

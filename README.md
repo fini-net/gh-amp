@@ -1,6 +1,7 @@
 # gh-amp
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/fini-net/gh-amp/badge)](https://scorecard.dev/viewer/?uri=github.com/fini-net/gh-amp)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17377/badge)](https://www.bestpractices.dev/projects/17377)
 [![codecov](https://codecov.io/gh/fini-net/gh-amp/graph/badge.svg)](https://codecov.io/gh/fini-net/gh-amp)
 ![GitHub Issues](https://img.shields.io/github/issues/fini-net/gh-amp)
 ![GitHub Pull Requests](https://img.shields.io/github/issues-pr/fini-net/gh-amp)
