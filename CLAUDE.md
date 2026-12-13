@@ -130,7 +130,7 @@ Install all development prerequisites with `.just/lib/install-prerequisites.sh`.
 
 ### Modular justfile structure
 
-The main `justfile` imports nine modules:
+The main `justfile` imports nine of the ten modules in `.just/`:
 
 - `.just/compliance.just` - Custom compliance checks for repo health (validates all GitHub community standards)
 - `.just/gh-process.just` - Git/GitHub workflow automation (core PR lifecycle)
@@ -141,6 +141,13 @@ The main `justfile` imports nine modules:
 - `.just/copilot.just` - GitHub Copilot integration recipes (interactive suggestion picker, review refresh)
 - `.just/repo-toml.just` - Repository metadata extraction and shell variable generation
 - `.just/template-sync.just` - Template synchronization and update system
+
+The tenth, `.just/hooks.just`, has no `import?` line in the `justfile` yet, so
+`just hooks_install` and `just hooks_uninstall` can't be run until one is added.
+Template sync delivers a new module without adding that line
+(fini-net/template-repo#500):
+
+- `.just/hooks.just` - Git hook management: `hooks_install` points `core.hooksPath` at the tracked `.githooks/` directory, downloading the pre-commit hook from template-repo when the repo has none; `hooks_uninstall` removes the setting
 
 ### Repository metadata extraction
 
