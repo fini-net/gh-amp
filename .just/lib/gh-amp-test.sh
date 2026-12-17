@@ -176,6 +176,8 @@ case "${1:-}" in
                 ;;
             checks)
                 if [[ "$*" == *--json* ]]; then
+                    # serve always exits, so the --required case never
+                    # falls through to the rollup line below.
                     [[ "$*" == *--required* ]] && serve "${REQUIRED_FILE:-}"
                     serve "${ROLLUP_FILE:-}"
                 fi
@@ -253,9 +255,15 @@ STUB
 # a fresh call log, the given variables exported (gh-amp globals like REPO
 # or MERGE_STRATEGY included -- the subshell keeps them from leaking), and
 # INPUT on stdin (one line per menu answer). Sets out (stdout), err
-# (stderr), and rc. A menu script that runs out of input reads EOF, which
-# lands on the "" (exit) branch of both menus, so a forgotten terminator
-# ends the flow instead of hanging the suite.
+# (stderr), and rc. The here-string always appends a newline, so
+# `drive ""` delivers one empty line, not immediate EOF; once the scripted
+# lines are consumed, the next read does hit EOF. Both an empty line and EOF
+# land on the "" (exit) branch of both menus today, so a forgotten
+# terminator ends the flow instead of hanging the suite -- but these tests
+# cannot tell the two apart if a menu ever starts to.
+#
+# Tests share $STUB_DIR/stderr and $STUB_DIR/mss scratch files; that is safe
+# only because the suite runs sequentially.
 drive() {
     local input="$1"
     shift
@@ -294,6 +302,17 @@ assert_not_called() {
         echo "    ${T_RED}assertion failed:${T_NORMAL} $label"
         echo "      unexpected call matching /$pattern/:"
         grep -E -- "$pattern" "$STUB_LOG_FILE" | sed 's/^/        /'
+        return 1
+    fi
+    return 0
+}
+
+assert_no_calls() {
+    local label="$1"
+    if [[ -s "$STUB_LOG_FILE" ]]; then
+        echo "    ${T_RED}assertion failed:${T_NORMAL} $label"
+        echo "      expected no stub calls, got:"
+        sed 's/^/        /' "$STUB_LOG_FILE"
         return 1
     fi
     return 0
@@ -792,7 +811,7 @@ test_batch_checks_status() {
     assert_eq "empty stdin -> nothing" "" "$out" || ok=false
     drive $'007\n0\nabc\n18446744073709551619' -- batch_checks_status
     assert_eq "all filtered -> nothing" "" "$out" || ok=false
-    [[ -s "$STUB_LOG_FILE" ]] && { echo "    filtered input still called gh"; ok=false; }
+    assert_no_calls "filtered input never calls gh" || ok=false
 
     # Unresolvable repo, and a graphql failure: empty status per PR.
     drive $'1\n2' -- batch_checks_status
@@ -1085,8 +1104,8 @@ run_suite() {
     echo
 
     make_stub_dir
-    # shellcheck disable=SC2064  # expand STUB_DIR now, while it is set
-    trap "rm -rf '$STUB_DIR'" EXIT
+    # Single quotes: STUB_DIR is a global, expanded when the trap fires.
+    trap 'rm -rf "$STUB_DIR"' EXIT
 
     test_sanitize
     test_valid_menu_choice
