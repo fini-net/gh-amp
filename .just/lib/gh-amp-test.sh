@@ -996,6 +996,12 @@ test_review_pr() {
     drive $'5\n0' "$plain" API_USER=bob GH_FAIL_MERGE=1 -- review_pr 42
     assert_not_called "merge failure -> no git" '^git ' || ok=false
     assert_match "merge failure -> incomplete" 'Workflow did not complete fully' "$err" || ok=false
+    drive $'5\n0' "$plain" API_USER=bob GIT_FAIL=1 -- review_pr 42
+    assert_match "sync failure -> incomplete" 'Workflow did not complete fully' "$err" || ok=false
+    if grep -q 'Full workflow completed' <<<"$out"; then
+        echo "    sync failure still claimed the full workflow completed"
+        ok=false
+    fi
 
     # 7: observer via the gh extension, the standalone binary, or neither.
     drive $'7\n0' "$plain" HAVE_OBSERVER=1 -- review_pr 42
@@ -1032,6 +1038,32 @@ test_review_pr() {
     assert_eq "empty answer -> rc 0" "0" "$rc" || ok=false
 
     record "review_pr() menu actions" "$ok"
+}
+
+test_review_survives_failures() {
+    # Issue #69: a failed action must report its error and redraw the menu,
+    # not end the session. drive() runs functions inside $(...), where bash
+    # ignores set -e, so the review_pr tests above can't see this. Run the
+    # real script as its own process instead, where errexit is live. Each
+    # case picks PR #7, fails one action, then asks for CI checks (1) and
+    # exits (0); reaching `gh pr checks 7` proves the loop kept going.
+    local ok=true
+    local list="PR_LIST_FILE=$FX/list-two.json"
+    local plain="PR_VIEW_FILE=$FX/pr-plain.json"
+    local draft="PR_VIEW_FILE=$FX/pr-draft.json"
+    local scenario action view fail label
+    for scenario in "2|$plain|GH_FAIL_REVIEW=1|approve" \
+                    "3|$plain|GH_FAIL_MERGE=1|merge" \
+                    "4|$plain|GIT_FAIL=1|sync" \
+                    "5|$plain|GIT_FAIL=1|full workflow" \
+                    "8|$draft|GH_FAIL_READY=1|mark ready"; do
+        IFS='|' read -r action view fail label <<<"$scenario"
+        drive $'1\n'"$action"$'\n1\n0' "$list" "$view" API_USER=bob "$fail" -- "$BASH" "$AMP" review
+        assert_eq "failed $label -> rc 0" "0" "$rc" || ok=false
+        assert_called "failed $label -> menu again" '^gh pr checks 7$' || ok=false
+    done
+
+    record "review session survives failed actions" "$ok"
 }
 
 test_cmd_review() {
@@ -1127,6 +1159,7 @@ run_suite() {
     test_cmd_status
     test_select_pr
     test_review_pr
+    test_review_survives_failures
     test_cmd_review
     test_main
 
