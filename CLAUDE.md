@@ -60,7 +60,20 @@ only when executed, not sourced) and asserts invariants on the functions
 that parse or render untrusted input: `sanitize()`, `valid_menu_choice()`,
 `resolve_owner_repo()`, `lookup_check_status()`, `classify_check_buckets()`,
 `refine_checks_status()`, `draft_marker()`, `number_color()`, and the batch
-PR-number filter. The fuzz driver (`.just/lib/gh-amp-fuzz.sh`) generates
+PR-number filter. It also drives the gh-backed and interactive code end to
+end -- `pr_list_args()`, `fetch_prs_json()`, `checks_status()`,
+`batch_checks_status()`, `cmd_list()`, `cmd_status()`, `select_pr()`,
+`review_pr()` (every menu action), `cmd_review()`, and `main()` flag
+parsing -- through a scripted stub harness: `make_stub_dir` builds `gh` and
+`git` stubs on a hermetic `PATH` (`<stubdir>/bin:/usr/bin:/bin`, so a real
+`gh-observer` on the developer's PATH can't leak in) that log every
+invocation and serve fixtures chosen by env vars (`PR_LIST_FILE`,
+`PR_VIEW_FILE`, `GRAPHQL_FILE`, `GH_FAIL_MERGE`, ...), and
+`drive INPUT [VAR=val...] -- cmd` runs a function with menu answers on
+stdin, capturing `out`/`err`/`rc`. Assert issued commands with
+`assert_called` / `assert_not_called` / `assert_no_calls`.
+
+The fuzz driver (`.just/lib/gh-amp-fuzz.sh`) generates
 adversarial input (escape soup, oversized numerics, malformed repo targets,
 hostile bucket JSON) against the same invariants. This is the bash analogue
 of gh-observer's Go fuzz targets.
