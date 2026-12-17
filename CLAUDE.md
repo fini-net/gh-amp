@@ -72,6 +72,9 @@ invocation and serve fixtures chosen by env vars (`PR_LIST_FILE`,
 `drive INPUT [VAR=val...] -- cmd` runs a function with menu answers on
 stdin, capturing `out`/`err`/`rc`. Assert issued commands with
 `assert_called` / `assert_not_called` / `assert_no_calls`.
+Because `drive` runs functions inside `$(…)`, where bash ignores `set -e`,
+errexit behavior is tested by driving the real script as its own process
+(`drive ... -- "$BASH" "$AMP" review`), as in `test_review_survives_failures`.
 
 The fuzz driver (`.just/lib/gh-amp-fuzz.sh`) generates
 adversarial input (escape soup, oversized numerics, malformed repo targets,

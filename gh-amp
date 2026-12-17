@@ -811,6 +811,9 @@ review_pr() {
 
         read -rp "$(printf '%s' "${BOLD}Action: ${RESET}")" action
 
+        # Every action helper logs its own failure and returns 1. Guard each
+        # call (|| true, or || success=false in the full workflow) so set -e
+        # doesn't throw the user out of the review session (issue #69).
         case "$action" in
             1)
                 echo ""
@@ -828,7 +831,7 @@ review_pr() {
                     if [[ "$draft" == true ]]; then
                         log_warn "PR #${pr_number} is in draft mode -- approval is allowed, but it cannot merge until it is ready for review"
                     fi
-                    approve_pr "$pr_number" ${repo_args[@]+"${repo_args[@]}"}
+                    approve_pr "$pr_number" ${repo_args[@]+"${repo_args[@]}"} || true
                 fi
                 ;;
             3)
@@ -838,12 +841,12 @@ review_pr() {
                     # mid-workflow later (issue #49).
                     log_error "PR #${pr_number} is in draft mode -- mark it ready for review first (option 8)"
                 else
-                    merge_pr "$pr_number" ${repo_args[@]+"${repo_args[@]}"}
+                    merge_pr "$pr_number" ${repo_args[@]+"${repo_args[@]}"} || true
                 fi
                 ;;
             4)
                 echo ""
-                pull_pr "$pr_number" "$branch" "$base" ${repo_args[@]+"${repo_args[@]}"}
+                pull_pr "$pr_number" "$branch" "$base" ${repo_args[@]+"${repo_args[@]}"} || true
                 ;;
             5)
                 echo ""
@@ -862,7 +865,7 @@ review_pr() {
                         merge_pr "$pr_number" ${repo_args[@]+"${repo_args[@]}"} || success=false
                     fi
                     if $success; then
-                        pull_pr "$pr_number" "$branch" "$base" ${repo_args[@]+"${repo_args[@]}"}
+                        pull_pr "$pr_number" "$branch" "$base" ${repo_args[@]+"${repo_args[@]}"} || success=false
                     fi
                     if $success; then
                         echo ""
@@ -890,7 +893,7 @@ review_pr() {
                 # menu drop the draft state once this succeeds (issue #49).
                 if [[ "$draft" == true ]]; then
                     echo ""
-                    mark_ready "$pr_number" ${repo_args[@]+"${repo_args[@]}"}
+                    mark_ready "$pr_number" ${repo_args[@]+"${repo_args[@]}"} || true
                 else
                     log_error "PR #${pr_number} is not in draft mode"
                 fi
