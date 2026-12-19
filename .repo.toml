@@ -14,5 +14,5 @@ web_url = "https://github.com/fini-net/gh-amp"
 [flags]
 claude = true
 claude-review = true
-copilot-review = true
+copilot-review = false
 standard-release = true
