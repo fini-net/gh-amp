@@ -29,7 +29,7 @@ jobs:
         with:
           # zizmor/unpinned-tools: pin the just binary; bump deliberately
           # on each action bump (Renovate tracks the SHA, not this input)
-          just-version: 1.59.0
+          just-version: 1.60.0
 
       - name: Install CUE
         uses: cue-lang/setup-cue@b0e30e540a2dae47304ebf16586a5b2db023b61c # v2.0.0
