@@ -79,6 +79,8 @@ MERGE_STRATEGY="squash"
 AUTO_OWNER=""
 AUTO_REPOS=""
 DRY_RUN=false
+# gh search returns at most this many PRs per bot; see build_approval_candidates.
+AUTO_SEARCH_LIMIT=100
 
 usage() {
     cat <<EOF
@@ -766,6 +768,9 @@ auto_scope_repos() {
             log_error "Could not list repos for $AUTO_OWNER"
             return 1
         fi
+        if (( $(grep -c . <<<"$owned" || true) >= 1000 )); then
+            log_warn "$AUTO_OWNER has 1000+ repos; only the first 1000 are in scope"
+        fi
         while IFS= read -r r; do
             valid_repo_slug "$r" && repos+=("$r")
         done <<<"$owned"
@@ -807,7 +812,7 @@ source_key() {
 }
 
 build_approval_candidates() {
-    # Print the possible approval sources for the in-scope repos ($1,
+    # Set AUTO_CANDIDATES to the possible approval sources for the in-scope repos ($1,
     # newline list): one "bot|dependency|old|new<TAB>repo<TAB>number<TAB>url"
     # line per bot PR the current user reviewed, most recently updated
     # first. The record comes from GitHub search, so it needs no local
@@ -816,7 +821,12 @@ build_approval_candidates() {
     # only candidates: find_approval verifies the review and the diff
     # lazily, and only for titles an open PR actually shares, because
     # checking every past approval up front costs two API calls apiece.
+    # Runs in the current shell (not $(...)) so a search that hits
+    # AUTO_SEARCH_LIMIT can add a warning to the summary: older approvals
+    # past the cap are invisible, so some PRs may be skipped for want of
+    # an approval that does exist.
     local scope="$1"
+    AUTO_CANDIDATES=""
     local owner_args=() owner
     while IFS= read -r owner; do
         [[ -n "$owner" ]] && owner_args+=(--owner "$owner")
@@ -826,9 +836,12 @@ build_approval_candidates() {
     local author found repo num url login title bot parsed
     for author in app/renovate app/dependabot; do
         found="$(gh search prs "${owner_args[@]}" --reviewed-by @me --author "$author" \
-            --sort updated --order desc --limit 100 \
+            --sort updated --order desc --limit "$AUTO_SEARCH_LIMIT" \
             --json number,repository,url,author,title 2>/dev/null \
             | jq -r '.[]? | [.repository.nameWithOwner, (.number|tostring), .url, .author.login, .title] | map(gsub("[\t\n\r]"; " ")) | @tsv' 2>/dev/null)" || found=""
+        if (( $(grep -c . <<<"$found" || true) >= AUTO_SEARCH_LIMIT )); then
+            auto_warn "approval search for ${author} hit its ${AUTO_SEARCH_LIMIT}-result cap; older approvals were not considered"
+        fi
         while IFS=$'\t' read -r repo num url login title; do
             [[ -n "$repo" ]] || continue
             [[ "$num" =~ ^[1-9][0-9]{0,9}$ ]] || continue
@@ -837,7 +850,7 @@ build_approval_candidates() {
             [[ -n "$bot" ]] || continue
             parsed="$(parse_update_title "$title")"
             [[ -n "$parsed" ]] || continue
-            printf '%s|%s\t%s\t%s\t%s\n' "$bot" "$parsed" "$repo" "$num" "$url"
+            AUTO_CANDIDATES+="$(printf '%s|%s\t%s\t%s\t%s' "$bot" "$parsed" "$repo" "$num" "$url")"$'\n'
         done <<<"$found"
     done
     return 0
@@ -888,8 +901,16 @@ find_approval() {
 AUTO_MERGED=()
 AUTO_SKIPPED=()
 AUTO_FAILED=()
+AUTO_WARNINGS=()
+AUTO_CANDIDATES=""
 AUTO_KEY=""
 AUTO_SOURCE=""
+
+auto_warn() {
+    # Record a warning for the summary and show it as it happens.
+    AUTO_WARNINGS+=("$1")
+    log_warn "$1"
+}
 
 auto_skip() {
     AUTO_SKIPPED+=("$1: $2")
@@ -916,6 +937,11 @@ auto_repo() {
     if ! rows="$(printf '%s' "$prs" | jq -c '.[]?' 2>/dev/null)"; then
         AUTO_FAILED+=("$REPO: unreadable pull request list")
         return 0
+    fi
+    # gh returns at most LIMIT PRs; a full page means some open PRs were
+    # never looked at, so say so instead of quietly skipping them.
+    if (( $(grep -c . <<<"$rows" || true) >= LIMIT )); then
+        auto_warn "$REPO: only the first ${LIMIT} open PRs were checked; raise --limit to see the rest"
     fi
 
     local pr num title bot label draft mergeable head files diff key source status
@@ -979,7 +1005,7 @@ auto_repo() {
             AUTO_MERGED+=("$label (approved in $(sanitize "$source"))")
             continue
         fi
-        if ! approve_pr "$num" --repo "$REPO"; then
+        if ! approve_pr --head "$head" "$num" --repo "$REPO"; then
             AUTO_FAILED+=("$label: approve failed")
             continue
         fi
@@ -1008,6 +1034,12 @@ auto_summary() {
     for entry in ${AUTO_FAILED[@]+"${AUTO_FAILED[@]}"}; do
         printf '  %s\n' "${RED}✗${RESET} $entry"
     done
+    if (( ${#AUTO_WARNINGS[@]} > 0 )); then
+        printf '%s\n' "${BOLD}Warnings (${#AUTO_WARNINGS[@]})${RESET}"
+        for entry in "${AUTO_WARNINGS[@]}"; do
+            printf '  %s\n' "${YELLOW}⚠${RESET} $entry"
+        done
+    fi
 }
 
 cmd_auto() {
@@ -1017,6 +1049,11 @@ cmd_auto() {
     fi
     if [[ -n "$REPO" ]]; then
         log_error "gh amp auto takes --repos instead of -R/--repo"
+        return 1
+    fi
+    # LIMIT feeds bash arithmetic below; hold it to a plain number.
+    if [[ ! "$LIMIT" =~ ^[1-9][0-9]{0,5}$ ]]; then
+        log_error "--limit must be a positive number"
         return 1
     fi
 
@@ -1035,14 +1072,16 @@ cmd_auto() {
     fi
 
     [[ "$DRY_RUN" == true ]] && log_info "Dry run: nothing will be approved or merged"
-    log_info "Collecting prior reviews by $(sanitize "$me")..."
-    local candidates
-    candidates="$(build_approval_candidates "$scope")"
-    log_info "Found $(grep -c . <<<"$candidates" || true) reviewed single-dependency bot PR(s)"
-
     AUTO_MERGED=()
     AUTO_SKIPPED=()
     AUTO_FAILED=()
+    AUTO_WARNINGS=()
+
+    log_info "Collecting prior reviews by $(sanitize "$me")..."
+    build_approval_candidates "$scope"
+    local candidates="$AUTO_CANDIDATES"
+    log_info "Found $(grep -c . <<<"$candidates" || true) reviewed single-dependency bot PR(s)"
+
     AUTO_KEY_CACHE=""
     local repo
     while IFS= read -r repo; do
@@ -1375,11 +1414,42 @@ review_pr() {
 }
 
 approve_pr() {
+    # approve_pr [--head SHA] PR [REPO_ARGS...]
+    # With --head, the approval goes through the reviews API with
+    # commit_id=SHA, so it is recorded against the commit that was checked
+    # rather than whatever the head is by the time the call lands (issue
+    # #74). `gh pr review` has no commit option. GitHub accepts a review on
+    # a superseded commit, so a push in between still gets through here;
+    # it leaves an approval of the old commit (which stale-review dismissal
+    # ignores) and merge_pr --head then refuses the merge. The pinned form
+    # resolves OWNER/REPO from $REPO, like checks_status().
+    local head=""
+    if [[ "${1:-}" == --head ]]; then
+        head="$2"
+        shift 2
+    fi
     local pr_number="$1"
     shift
     local repo_args=("$@")
 
     log_info "Approving PR #${pr_number}..."
+    if [[ -n "$head" ]]; then
+        local resolved owner name
+        resolved="$(resolve_owner_repo)" || resolved=""
+        if [[ -z "$resolved" || ! "$head" =~ ^[0-9a-f]{40}$ ]]; then
+            log_error "Failed to approve PR #${pr_number}: cannot pin the approval"
+            return 1
+        fi
+        read -r owner name <<<"$resolved"
+        if gh api -X POST "repos/${owner}/${name}/pulls/${pr_number}/reviews" \
+                -f event=APPROVE -f commit_id="$head" --silent; then
+            log_success "PR #${pr_number} approved at ${head:0:7}"
+        else
+            log_error "Failed to approve PR #${pr_number}"
+            return 1
+        fi
+        return 0
+    fi
     if gh pr review "$pr_number" ${repo_args[@]+"${repo_args[@]}"} --approve; then
         log_success "PR #${pr_number} approved"
     else

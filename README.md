@@ -142,12 +142,19 @@ head commit, so anything the bot pushed after you looked doesn't count.
 A PR is skipped, and left open for a normal `gh amp review`, when it is a
 draft, isn't cleanly mergeable, touches a lockfile (those legitimately differ
 between repos), has failing or pending checks, or has checks whose status
-can't be determined. Merges are pinned to the commit that was checked with
+can't be determined. Both the approval and the merge are pinned to the commit
+that was checked: the approval is recorded against that commit (through the
+reviews API, since `gh pr review` can't name one), and the merge uses
 `gh pr merge --match-head-commit`, so a push in between makes the merge fail
 instead of sneaking through. One repo failing doesn't stop the rest, nothing
 is ever closed, and the run ends with a summary of what merged (each linked
 to the approval it relied on), what was skipped and why, and what failed. The
 exit status is nonzero when anything failed.
+
+The summary also warns when a limit may have hidden something: a repo with
+at least `--limit` open PRs (default 30) had the rest left unchecked, and an
+approval search that hit its 100-result cap per bot didn't consider older
+approvals.
 
 Automated mode works on GitHub only: it doesn't sync local clones.
 

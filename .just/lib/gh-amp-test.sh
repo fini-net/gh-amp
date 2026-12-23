@@ -80,6 +80,16 @@ assert_match() {
 # od -v is required: without it od collapses repeated rows (long runs of
 # padding spaces, as in cmd_list's table) into a "*" line, and awk's
 # string comparison "*" < 32 then reports a phantom control byte.
+assert_not_match() {
+    local label="$1" pattern="$2" actual="$3"
+    if grep -qE -- "$pattern" <<<"$actual"; then
+        echo "    ${T_RED}assertion failed:${T_NORMAL} $label"
+        echo "      unexpected match: /$pattern/"
+        return 1
+    fi
+    return 0
+}
+
 assert_no_control_bytes() {
     local label="$1" s="$2"
     local bad
@@ -130,6 +140,7 @@ record() {
 #   pr view --json         PR_VIEW_FILE           (pr view --web exits 0)
 #   pr checks --json       REQUIRED_FILE when --required, else ROLLUP_FILE
 #   pr review/merge/ready  exit GH_FAIL_REVIEW / GH_FAIL_MERGE / GH_FAIL_READY
+#   api .../reviews        exit GH_FAIL_REVIEW (the commit-pinned approve)
 #   api user               API_USER (a login, i.e. post --jq)
 #   api graphql            GRAPHQL_FILE (raw for batch queries; the post
 #                          --jq scalar for checks_status's single query)
@@ -230,6 +241,7 @@ case "${1:-}" in
         esac
         ;;
     api)
+        [[ "$*" == *"/reviews "* ]] && exit "${GH_FAIL_REVIEW:-0}"
         case "${2:-}" in
             user)
                 [[ -n "${API_USER:-}" ]] || exit 1
@@ -1449,13 +1461,14 @@ test_cmd_auto() {
 
     # The one clean match merges, pinned to the commit that was checked,
     # and the summary names the approval it relied on.
-    assert_called "o/b#10 approved" '^gh pr review 10 --repo o/b --approve$' || ok=false
+    assert_called "o/b#10 approval pinned to head" "^gh api -X POST repos/o/b/pulls/10/reviews -f event=APPROVE -f commit_id=$(sha 10) --silent\$" || ok=false
+    assert_not_called "no unpinned approvals" '^gh pr review' || ok=false
     assert_called "o/b#10 merge pinned to head" "^gh pr merge 10 --repo o/b --squash --match-head-commit $(sha 10) --delete-branch\$" || ok=false
     assert_match "summary: merged count" 'Merged \(1\)' "$out" || ok=false
     assert_match "summary: merged links its approval" 'o/b#10 Update actions/checkout action to v5 \(approved in https://github.com/o/a/pull/1\)' "$out" || ok=false
 
     # Only o/b#10 and o/c#30 get approved or merged; nothing is ever closed.
-    assert_not_called "nothing else approved" '^gh pr review (1|1[1-9]|2[0-9]) ' || ok=false
+    assert_not_called "nothing else approved" '/pulls/(1|1[1-9]|2[0-9])/reviews' || ok=false
     assert_not_called "nothing else merged" '^gh pr merge (1|1[1-9]|2[0-9]) ' || ok=false
     assert_not_called "nothing closed" '^gh pr close' || ok=false
 
@@ -1487,7 +1500,8 @@ test_cmd_auto() {
     assert_match "failed: unlistable repo" 'o/0: could not list pull requests' "$out" || ok=false
     assert_match "failed: merge" 'o/c#30 Update actions/checkout action to v5: merge failed' "$out" || ok=false
     assert_match "summary: failed count" 'Failed, left open \(2\)' "$out" || ok=false
-    assert_called "o/c#30 approve attempted" '^gh pr review 30 --repo o/c --approve$' || ok=false
+    assert_called "o/c#30 approve attempted" '^gh api -X POST repos/o/c/pulls/30/reviews ' || ok=false
+    assert_not_match "no cap warnings under the limits" 'Warnings \(' "$out" || ok=false
 
     # The scope is the boundary: out-of-scope sources are never consulted.
     assert_not_called "x/z never read" 'x/z' || ok=false
@@ -1508,7 +1522,7 @@ test_cmd_auto_dry_run() {
     local ok=true
     drive_auto DRY_RUN=true GH_FAIL_MERGE_REPO=
     assert_eq "dry run, no failures -> rc 1 (o/0 still unlistable)" "1" "$rc" || ok=false
-    assert_not_called "dry run approves nothing" '^gh pr review' || ok=false
+    assert_not_called "dry run approves nothing" '^gh (pr review|api -X POST)' || ok=false
     assert_not_called "dry run merges nothing" '^gh pr merge' || ok=false
     assert_match "dry run summary" 'Would merge \(2\)' "$out" || ok=false
     assert_match "dry run names the approval" 'o/c#30 .*\(approved in https://github.com/o/a/pull/1\)' "$out" || ok=false
@@ -1528,6 +1542,41 @@ test_cmd_auto_dry_run() {
     assert_no_control_bytes "summary inert" "$(strip_sgr "$out")" || ok=false
 
     record "cmd_auto() dry run and scope" "$ok"
+}
+
+test_cmd_auto_pins_and_caps() {
+    local ok=true
+
+    # A failed pinned approve is a failure, and nothing gets merged.
+    drive "" FX_DIR="$AUTO_FX" API_USER=bob AUTO_REPOS=o/a,o/c GH_FAIL_REVIEW=1 -- cmd_auto
+    assert_eq "approve failure -> rc 1" "1" "$rc" || ok=false
+    assert_match "approve failure recorded" 'o/c#30 .*: approve failed' "$out" || ok=false
+    assert_not_called "approve failure -> no merge" '^gh pr merge' || ok=false
+
+    # approve_pr --head refuses rather than approve unpinned.
+    drive "" REPO=o/r -- approve_pr --head not-a-sha 7 --repo o/r
+    assert_eq "bad sha -> rc 1" "1" "$rc" || ok=false
+    assert_no_calls "bad sha -> no approve" || ok=false
+    drive "" -- approve_pr --head "$(sha 7)" 7
+    assert_eq "unresolvable repo -> rc 1" "1" "$rc" || ok=false
+    assert_not_called "unresolvable repo -> no approve" '/reviews' || ok=false
+
+    # A full page of PRs, or a search at its cap, is called out: the PRs
+    # and approvals past it were never looked at.
+    drive "" FX_DIR="$AUTO_FX" API_USER=bob AUTO_REPOS=o/a,o/b LIMIT=16 AUTO_SEARCH_LIMIT=4 DRY_RUN=true -- cmd_auto
+    assert_match "PR cap warned in summary" 'o/b: only the first 16 open PRs were checked; raise --limit' "$out" || ok=false
+    assert_match "search cap warned in summary" 'approval search for app/renovate hit its 4-result cap' "$out" || ok=false
+    assert_match "warnings counted" 'Warnings \(2\)' "$out" || ok=false
+    assert_match "warnings shown live" 'only the first 16 open PRs' "$err" || ok=false
+    assert_called "search asks for the cap" '--limit 4 ' || ok=false
+
+    # LIMIT is held to a plain number before it reaches arithmetic.
+    # shellcheck disable=SC2016  # the literal $(...) is the payload
+    drive "" FX_DIR="$AUTO_FX" API_USER=bob AUTO_REPOS=o/a 'LIMIT=a[$(true)]' -- cmd_auto
+    assert_match "non-numeric limit refused" '--limit must be a positive number' "$err" || ok=false
+    assert_no_calls "non-numeric limit -> no gh calls" || ok=false
+
+    record "cmd_auto() pinned approvals and cap warnings" "$ok"
 }
 
 test_cmd_auto_guards() {
@@ -1625,6 +1674,7 @@ run_suite() {
     test_cmd_auto
     test_cmd_auto_dry_run
     test_cmd_auto_guards
+    test_cmd_auto_pins_and_caps
     test_auto_main
 
     echo
