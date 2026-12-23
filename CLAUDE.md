@@ -10,18 +10,20 @@ by providing an interactive interface to approve, merge, and pull PRs. The name
 
 ## Extension Architecture
 
-The extension is a single bash script (`gh-amp`) that implements three subcommands:
+The extension is a single bash script (`gh-amp`) that implements four subcommands:
 
 - **`gh amp list`** -- List pull requests with filters (author, label, state, search, repo)
 - **`gh amp status [PR]`** -- Show CI status for a PR (or current branch's PR)
 - **`gh amp review`** -- Interactive workflow: select a PR, then approve/merge/pull
+- **`gh amp auto`** -- Opt-in automated mode: approve and merge bot PRs whose same update the current user already approved in another in-scope repo (`--owner`/`--repos`, `--dry-run`)
 
 The script uses `gh` CLI commands under the hood (`gh pr list`, `gh pr checks`,
 `gh pr review --approve`, `gh pr merge`, `gh pr view`) and `jq` for JSON parsing.
 
 ### gh-amp script internals
 
-Global variables (`REPO`, `STATE`, `LIMIT`, `AUTHOR`, `LABEL`, `SEARCH`, `MERGE_STRATEGY`) hold
+Global variables (`REPO`, `STATE`, `LIMIT`, `AUTHOR`, `LABEL`, `SEARCH`, `MERGE_STRATEGY`,
+`AUTO_OWNER`, `AUTO_REPOS`, `DRY_RUN`) hold
 filter/config state. `main()` parses all flags into these globals before dispatching to subcommands,
 so flags can appear anywhere on the command line before the subcommand name.
 
@@ -31,8 +33,9 @@ Key functions and their roles:
 - `pr_list_args()` -- Builds a shared `gh pr list` args array from globals (used by both `cmd_list` and `select_pr`)
 - `select_pr()` -- Interactive numbered menu; prints PR number to stdout for capture by caller
 - `review_pr()` -- Infinite loop presenting a numbered action menu for a single PR; shows full PR diff before the menu on each iteration; blocks merge actions on draft PRs and warns before approving them
-- `approve_pr()` / `merge_pr()` / `pull_pr()` -- Individual action steps called by the review loop. `pull_pr()` checks out and pulls the base branch to sync it locally.
+- `approve_pr()` / `merge_pr()` / `pull_pr()` -- Individual action steps called by the review loop. `pull_pr()` checks out and pulls the base branch to sync it locally. `merge_pr --head SHA` pins the merge with `--match-head-commit`.
 - `draft_marker()` / `mark_ready()` -- Draft PR support: `draft_marker()` renders the dim "(draft)" title suffix from the jq `isDraft` value (only exact `true` counts); `mark_ready()` flips a draft PR to ready via `gh pr ready` (review menu option 8, shown for drafts only)
+- `cmd_auto()` -- Automated mode (issue #74). `auto_scope_repos()` builds the hard scope boundary; `build_approval_candidates()` turns a `gh search prs --reviewed-by @me` into title-keyed candidates; `auto_repo()` walks one repo's open bot PRs (shadowing `REPO` with `local` so `checks_status()` sees it) and records merged/skipped/failed entries; `find_approval()` verifies candidates lazily through `cached_source_key()` / `source_key()` (latest deciding review must approve the head commit). Matching lives in pure helpers: `bot_name()`, `parse_update_title()`, `normalize_diff()`, `update_key()` (bot|dependency|old|new|sha256 of the normalized diff), and `is_lockfile()`
 
 ## Development Commands
 
@@ -59,16 +62,19 @@ The test suite sources the `gh-amp` script (its `main()` is guarded to run
 only when executed, not sourced) and asserts invariants on the functions
 that parse or render untrusted input: `sanitize()`, `valid_menu_choice()`,
 `resolve_owner_repo()`, `lookup_check_status()`, `classify_check_buckets()`,
-`refine_checks_status()`, `draft_marker()`, `number_color()`, and the batch
-PR-number filter. It also drives the gh-backed and interactive code end to
+`refine_checks_status()`, `draft_marker()`, `number_color()`, `bot_name()`,
+`parse_update_title()`, `normalize_diff()`, `update_key()`, `is_lockfile()`,
+and the batch PR-number filter. It also drives the gh-backed and interactive code end to
 end -- `pr_list_args()`, `fetch_prs_json()`, `checks_status()`,
 `batch_checks_status()`, `cmd_list()`, `cmd_status()`, `select_pr()`,
-`review_pr()` (every menu action), `cmd_review()`, and `main()` flag
+`review_pr()` (every menu action), `cmd_review()`, `cmd_auto()`, and `main()` flag
 parsing -- through a scripted stub harness: `make_stub_dir` builds `gh` and
 `git` stubs on a hermetic `PATH` (`<stubdir>/bin:/usr/bin:/bin`, so a real
 `gh-observer` on the developer's PATH can't leak in) that log every
 invocation and serve fixtures chosen by env vars (`PR_LIST_FILE`,
-`PR_VIEW_FILE`, `GRAPHQL_FILE`, `GH_FAIL_MERGE`, ...), and
+`PR_VIEW_FILE`, `GRAPHQL_FILE`, `GH_FAIL_MERGE`, ...; with `FX_DIR` set,
+answers are routed per repo and PR number for `cmd_auto`'s multi-repo
+fixtures built by `make_auto_fixtures`), and
 `drive INPUT [VAR=val...] -- cmd` runs a function with menu answers on
 stdin, capturing `out`/`err`/`rc`. Assert issued commands with
 `assert_called` / `assert_not_called` / `assert_no_calls`.

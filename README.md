@@ -101,6 +101,56 @@ full-workflow actions on a draft PR until it is marked ready for review;
 approving a draft is allowed (with a warning) so you can leave early review
 feedback.
 
+### `gh amp auto`
+
+When Renovate or Dependabot bumps something you use everywhere, the same
+update lands as a near-identical PR in a whole pile of repos. The first one
+deserves a real look; the rest are just typing `5` over and over. Automated
+mode reuses that one real review: a bot PR gets approved and merged without
+prompting only when you already approved the same update in another repo in
+scope.
+
+```bash
+# See what would merge, and which earlier approval justifies each one
+gh amp auto --owner fini-net --dry-run
+
+# Do it
+gh amp auto --owner fini-net
+
+# Limit it to a hand-picked set of repos
+gh amp auto --repos fini-net/gh-amp,fini-net/gh-observer
+```
+
+It never runs unless you ask for it by name, and it needs an explicit scope:
+`--owner` (every non-archived repo of that owner) and/or `--repos`. Nothing
+outside that scope is read or touched.
+
+"The same update" means all of these match:
+
+- the bot (Renovate or Dependabot)
+- the dependency, old version, and new version, parsed from a
+  single-dependency title (grouped updates like "Update GitHub Actions
+  (minor/patch)" are skipped)
+- the change itself: the added and removed lines of the diff, compared after
+  trimming whitespace and ignoring file names, line numbers, and context
+
+A matching title alone is never enough. The earlier approval comes from
+GitHub (bot PRs you reviewed), so it works from any machine. Your most recent
+approve or request-changes review has to be an approval of that PR's current
+head commit, so anything the bot pushed after you looked doesn't count.
+
+A PR is skipped, and left open for a normal `gh amp review`, when it is a
+draft, isn't cleanly mergeable, touches a lockfile (those legitimately differ
+between repos), has failing or pending checks, or has checks whose status
+can't be determined. Merges are pinned to the commit that was checked with
+`gh pr merge --match-head-commit`, so a push in between makes the merge fail
+instead of sneaking through. One repo failing doesn't stop the rest, nothing
+is ever closed, and the run ends with a summary of what merged (each linked
+to the approval it relied on), what was skipped and why, and what failed. The
+exit status is nonzero when anything failed.
+
+Automated mode works on GitHub only: it doesn't sync local clones.
+
 ### `gh amp list`
 
 List pull requests with optional filters.
@@ -149,6 +199,9 @@ gh amp status 42 -R fini-net/gh-amp
 - **`-L, --limit`** -- Maximum number of PRs to fetch (default: 30)
 - **`-S, --search`** -- Search query for filtering PRs
 - **`--merge-strategy`** -- Merge strategy: `squash`, `merge`, `rebase` (default: `squash`)
+- **`--owner`** -- `auto` only: scope to every non-archived repo of this owner
+- **`--repos`** -- `auto` only: scope to these comma-separated `OWNER/REPO` repos
+- **`--dry-run`** -- `auto` only: show what would merge, and why, without acting
 - **`--version`** -- Show version
 - **`-h, --help`** -- Show help
 

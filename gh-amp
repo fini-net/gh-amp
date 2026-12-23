@@ -76,6 +76,9 @@ AUTHOR=""
 LABEL=""
 SEARCH=""
 MERGE_STRATEGY="squash"
+AUTO_OWNER=""
+AUTO_REPOS=""
+DRY_RUN=false
 
 usage() {
     cat <<EOF
@@ -91,6 +94,8 @@ ${BOLD}COMMANDS${RESET}
     status    Show CI status for pull request(s)
     review    Interactive workflow: select PR, view status, approve/merge/pull
               (default when no command is given)
+    auto      Approve and merge bot PRs whose same update you already approved
+              in another in-scope repo (opt-in; never prompts)
 
 ${BOLD}FLAGS${RESET}
     -R, --repo [HOST/]OWNER/REPO   Select another repository
@@ -100,6 +105,9 @@ ${BOLD}FLAGS${RESET}
     -L, --limit int                Maximum number of PRs to fetch (default: 30)
     -S, --search string            Search query for filtering PRs
         --merge-strategy string    Merge strategy: squash|merge|rebase (default: squash)
+        --owner string             auto: scope to every non-archived repo of this owner
+        --repos list               auto: scope to these OWNER/REPO repos (comma-separated)
+        --dry-run                  auto: show what would merge, and why, without acting
         --version                  Show version
     -h, --help                     Show help
 
@@ -121,6 +129,10 @@ ${BOLD}EXAMPLES${RESET}
 
     # Review PRs in a specific repo
     \$ gh amp review -R fini-net/gh-amp
+
+    # Preview automated merges across an org, then do them
+    \$ gh amp auto --owner fini-net --dry-run
+    \$ gh amp auto --owner fini-net
 
 EOF
 }
@@ -589,6 +601,460 @@ cmd_review() {
     review_pr "$pr_number"
 }
 
+# ---------------------------------------------------------------------------
+# Automated mode (`gh amp auto`, issue #74)
+#
+# One real review, reused: a dependency bot PR qualifies for an unprompted
+# approve-and-merge only when the same update (same bot, dependency, old and
+# new version, and the same change in the diff) was already approved by the
+# current user in another in-scope repo. Everything else is skipped with a
+# reason and left open for a normal `gh amp review`.
+# ---------------------------------------------------------------------------
+
+bot_name() {
+    # Map a bot author login to its short name, in either spelling gh uses:
+    # `gh pr list` / `gh pr view` say "app/renovate", `gh search prs` says
+    # "renovate[bot]". Prints renovate|dependabot, or nothing for anyone
+    # else: people and unknown bots never qualify for automated merges.
+    local login="$1" short
+    case "$login" in
+        app/*) short="${login#app/}" ;;
+        *"[bot]") short="${login%"[bot]"}" ;;
+        *) return 0 ;;
+    esac
+    case "$short" in
+        renovate|dependabot) printf '%s' "$short" ;;
+    esac
+}
+
+parse_update_title() {
+    # Parse a single-dependency bot PR title into "dependency|old|new".
+    # Understood shapes (with an optional conventional-commit prefix such
+    # as "chore(deps): "):
+    #   Dependabot: Bump X from A to B[ in /dir]
+    #   Renovate:   Update [dependency|module|<lang> crate ]X[ action|
+    #               [Dd]ocker tag|digest|orb] to B
+    # Renovate titles carry no old version, so that field is empty; the
+    # removed lines of the diff pin it down instead (see update_key).
+    # Grouped titles ("Update GitHub Actions (minor/patch)", "Update all
+    # non-major dependencies") print nothing, and nothing means skip.
+    # Names and versions are held to narrow character classes, so the
+    # output can never contain the "|" separator, a tab, or a control byte.
+    local title="$1"
+    local name='[A-Za-z0-9@][A-Za-z0-9@/._-]*'
+    local ver='[vV]?[0-9A-Za-z][0-9A-Za-z.+_-]*'
+    local prefix='^([a-z]+(\([A-Za-z0-9._/-]*\))?!?: )?'
+    local re
+
+    re="${prefix}[Bb]ump (${name}) from (${ver}) to (${ver})( in /[A-Za-z0-9._/-]*)?\$"
+    if [[ "$title" =~ $re ]]; then
+        printf '%s|%s|%s' "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}" "${BASH_REMATCH[5]}"
+        return 0
+    fi
+
+    re="${prefix}[Uu]pdate (dependency |module |[a-z]+ crate )?(${name})( action| [Dd]ocker tag| digest| orb)? to (${ver})\$"
+    if [[ "$title" =~ $re ]]; then
+        printf '%s||%s' "${BASH_REMATCH[4]}" "${BASH_REMATCH[6]}"
+        return 0
+    fi
+}
+
+normalize_diff() {
+    # Reduce a unified diff on stdin to the change itself: the added and
+    # removed lines, with whitespace trimmed after the +/- marker and at the
+    # end, sorted and de-duplicated. File headers, index lines, hunk
+    # offsets, and context all legitimately differ between repos receiving
+    # the same bump (different files, different line numbers, different
+    # indentation), so none of them take part in the match. A header is
+    # recognized by position (between "diff --git" and the first "@@"),
+    # not by its "--- " spelling, so a removed line that happens to start
+    # with "-- " still counts as a change.
+    awk '
+        /^diff --git / { header = 1; next }
+        header && /^@@/ { header = 0; next }
+        header { next }
+        /^[+-]/ {
+            marker = substr($0, 1, 1)
+            text = substr($0, 2)
+            sub(/^[ \t]+/, "", text)
+            sub(/[ \t\r]+$/, "", text)
+            print marker text
+        }
+    ' | LC_ALL=C sort -u
+}
+
+hash_text() {
+    # SHA-256 of stdin as bare hex: sha256sum on Linux, shasum on macOS.
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum | awk '{print $1}'
+    else
+        shasum -a 256 | awk '{print $1}'
+    fi
+}
+
+update_key() {
+    # Print the matching key for a bot PR: "bot|dependency|old|new|sha256"
+    # where the hash covers normalize_diff's view of the diff ($3). Two PRs
+    # are "the same update" only when their keys are equal, so a matching
+    # title alone is never enough. Prints nothing (meaning skip) for an
+    # unknown bot ($1 is bot_name's output), an unparseable title ($2), or a
+    # diff with no added or removed lines.
+    local bot="$1" title="$2" diff="$3"
+    local parsed norm
+    [[ "$bot" == renovate || "$bot" == dependabot ]] || return 0
+    parsed="$(parse_update_title "$title")"
+    [[ -n "$parsed" ]] || return 0
+    norm="$(printf '%s\n' "$diff" | normalize_diff)"
+    [[ -n "$norm" ]] || return 0
+    printf '%s|%s|%s' "$bot" "$parsed" "$(printf '%s\n' "$norm" | hash_text)"
+}
+
+is_lockfile() {
+    # True when the path ($1) is a dependency lockfile. Lockfiles
+    # legitimately differ between repos for the same bump, so automated
+    # mode leaves any PR that touches one for a human.
+    case "${1##*/}" in
+        package-lock.json|npm-shrinkwrap.json|yarn.lock|pnpm-lock.yaml|bun.lock|bun.lockb) return 0 ;;
+        go.sum|Cargo.lock|Gemfile.lock|poetry.lock|uv.lock|Pipfile.lock|pdm.lock) return 0 ;;
+        composer.lock|mix.lock|flake.lock|pubspec.lock|Podfile.lock|Package.resolved) return 0 ;;
+        packages.lock.json|gradle.lockfile|.terraform.lock.hcl|*.lock) return 0 ;;
+    esac
+    return 1
+}
+
+touches_lockfile() {
+    # True when any path on stdin (one per line) is a lockfile.
+    local path
+    while IFS= read -r path; do
+        is_lockfile "$path" && return 0
+    done
+    return 1
+}
+
+valid_repo_slug() {
+    [[ "$1" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]]
+}
+
+auto_scope_repos() {
+    # Print the in-scope repos, one OWNER/REPO per line, sorted and unique:
+    # the --repos list plus every non-archived repo of --owner. This list
+    # is the hard boundary of automated mode; nothing outside it is read
+    # for approvals or touched. Returns 1 on a malformed entry or a failed
+    # owner lookup rather than guessing.
+    local repos=() r
+    if [[ -n "$AUTO_REPOS" ]]; then
+        local list=()
+        IFS=',' read -ra list <<<"$AUTO_REPOS"
+        for r in "${list[@]}"; do
+            r="${r//[[:space:]]/}"
+            [[ -z "$r" ]] && continue
+            if ! valid_repo_slug "$r"; then
+                log_error "Not an OWNER/REPO slug in --repos: $(sanitize "$r")"
+                return 1
+            fi
+            repos+=("$r")
+        done
+    fi
+    if [[ -n "$AUTO_OWNER" ]]; then
+        if [[ ! "$AUTO_OWNER" =~ ^[a-zA-Z0-9_.-]+$ ]]; then
+            log_error "Not an owner name: $(sanitize "$AUTO_OWNER")"
+            return 1
+        fi
+        local owned
+        if ! owned="$(gh repo list "$AUTO_OWNER" --no-archived --limit 1000 \
+                --json nameWithOwner --jq '.[].nameWithOwner' 2>/dev/null)"; then
+            log_error "Could not list repos for $AUTO_OWNER"
+            return 1
+        fi
+        while IFS= read -r r; do
+            valid_repo_slug "$r" && repos+=("$r")
+        done <<<"$owned"
+    fi
+    (( ${#repos[@]} > 0 )) || return 0
+    printf '%s\n' "${repos[@]}" | LC_ALL=C sort -u
+}
+
+source_key() {
+    # Print the update key of an approval source, or nothing when it does
+    # not qualify. $1 repo, $2 PR number, $3 the current user's login. A
+    # source qualifies when it is a known bot's PR, touches no lockfile,
+    # and the current user's latest deciding review (comments don't count)
+    # is an approval of the PR's head commit -- so the diff keyed here is
+    # exactly the diff that was approved, not something the bot pushed
+    # afterwards.
+    local repo="$1" num="$2" me="$3"
+    local view
+    view="$(gh pr view "$num" --repo "$repo" --json author,title,headRefOid,reviews,files 2>/dev/null)" || return 0
+
+    local approved
+    approved="$(printf '%s' "$view" | jq -r --arg me "$me" '
+        .headRefOid as $head
+        | [.reviews[]? | select(.author.login == $me and .state != "COMMENTED")]
+        | last
+        | ((.state // "") == "APPROVED" and (.commit.oid // "") == $head and $head != "")
+    ' 2>/dev/null)" || return 0
+    [[ "$approved" == true ]] || return 0
+
+    if printf '%s' "$view" | jq -r '.files[]?.path' 2>/dev/null | touches_lockfile; then
+        return 0
+    fi
+
+    local bot title diff
+    bot="$(bot_name "$(printf '%s' "$view" | jq -r '.author.login // ""')")"
+    title="$(printf '%s' "$view" | jq -r '.title // ""')"
+    diff="$(gh pr diff "$num" --repo "$repo" 2>/dev/null)" || return 0
+    update_key "$bot" "$title" "$diff"
+}
+
+build_approval_candidates() {
+    # Print the possible approval sources for the in-scope repos ($1,
+    # newline list): one "bot|dependency|old|new<TAB>repo<TAB>number<TAB>url"
+    # line per bot PR the current user reviewed, most recently updated
+    # first. The record comes from GitHub search, so it needs no local
+    # state and works from any machine; results outside the scope and
+    # titles that aren't single-dependency updates are dropped. These are
+    # only candidates: find_approval verifies the review and the diff
+    # lazily, and only for titles an open PR actually shares, because
+    # checking every past approval up front costs two API calls apiece.
+    local scope="$1"
+    local owner_args=() owner
+    while IFS= read -r owner; do
+        [[ -n "$owner" ]] && owner_args+=(--owner "$owner")
+    done <<<"$(printf '%s\n' "$scope" | sed 's|/.*||' | LC_ALL=C sort -u)"
+    (( ${#owner_args[@]} > 0 )) || return 0
+
+    local author found repo num url login title bot parsed
+    for author in app/renovate app/dependabot; do
+        found="$(gh search prs "${owner_args[@]}" --reviewed-by @me --author "$author" \
+            --sort updated --order desc --limit 100 \
+            --json number,repository,url,author,title 2>/dev/null \
+            | jq -r '.[]? | [.repository.nameWithOwner, (.number|tostring), .url, .author.login, .title] | map(gsub("[\t\n\r]"; " ")) | @tsv' 2>/dev/null)" || found=""
+        while IFS=$'\t' read -r repo num url login title; do
+            [[ -n "$repo" ]] || continue
+            [[ "$num" =~ ^[1-9][0-9]{0,9}$ ]] || continue
+            grep -qxF -- "$repo" <<<"$scope" || continue
+            bot="$(bot_name "$login")"
+            [[ -n "$bot" ]] || continue
+            parsed="$(parse_update_title "$title")"
+            [[ -n "$parsed" ]] || continue
+            printf '%s|%s\t%s\t%s\t%s\n' "$bot" "$parsed" "$repo" "$num" "$url"
+        done <<<"$found"
+    done
+    return 0
+}
+
+# Verified source keys, "repo#number<TAB>key" per line (key may be empty
+# for a source that did not qualify), so each source costs its API calls
+# at most once per run.
+AUTO_KEY_CACHE=""
+
+cached_source_key() {
+    # source_key for $1 repo / $2 number / $3 login, through AUTO_KEY_CACHE.
+    # Must run in the current shell (not $(...)) for the cache to stick, so
+    # the key comes back in AUTO_KEY rather than on stdout.
+    local id="$1#$2" line
+    while IFS= read -r line; do
+        if [[ "${line%%$'\t'*}" == "$id" ]]; then
+            AUTO_KEY="${line#*$'\t'}"
+            return 0
+        fi
+    done <<<"$AUTO_KEY_CACHE"
+    AUTO_KEY="$(source_key "$1" "$2" "$3")"
+    AUTO_KEY_CACHE+="$id"$'\t'"$AUTO_KEY"$'\n'
+}
+
+find_approval() {
+    # Set AUTO_SOURCE to the URL of a prior approval whose verified key
+    # equals $1, from a repo other than $2, or to "" when there is none.
+    # $3 is the candidate list from build_approval_candidates, $4 the
+    # current user's login. Only candidates whose title prefix
+    # ("bot|dependency|old|new", the first four key fields) matches are
+    # verified. Exact string comparison only.
+    local key="$1" repo="$2" candidates="$3" me="$4"
+    local prefix="${key%|*}"
+    local p r num url
+    AUTO_SOURCE=""
+    while IFS=$'\t' read -r p r num url; do
+        [[ -n "$p" && "$p" == "$prefix" && "$r" != "$repo" ]] || continue
+        cached_source_key "$r" "$num" "$me"
+        if [[ -n "$AUTO_KEY" && "$AUTO_KEY" == "$key" ]]; then
+            AUTO_SOURCE="$url"
+            return 0
+        fi
+    done <<<"$candidates"
+    return 0
+}
+
+AUTO_MERGED=()
+AUTO_SKIPPED=()
+AUTO_FAILED=()
+AUTO_KEY=""
+AUTO_SOURCE=""
+
+auto_skip() {
+    AUTO_SKIPPED+=("$1: $2")
+}
+
+auto_repo() {
+    # Run automated mode over one repo ($1) against the approval
+    # candidates ($2) as the current user ($3). REPO is shadowed for the duration so resolve_owner_repo() and
+    # checks_status() see this repo; bash's dynamic scoping restores the
+    # caller's value on return. Every failure is recorded and returned
+    # from, never fatal, so one repo can't stop the rest.
+    local REPO="$1"
+    local candidates="$2"
+    local me="$3"
+
+    local prs
+    if ! prs="$(gh pr list --repo "$REPO" --state open --limit "$LIMIT" \
+            --json number,title,author,isDraft,mergeable,headRefOid,url,files 2>/dev/null)"; then
+        AUTO_FAILED+=("$REPO: could not list pull requests")
+        return 0
+    fi
+
+    local rows
+    if ! rows="$(printf '%s' "$prs" | jq -c '.[]?' 2>/dev/null)"; then
+        AUTO_FAILED+=("$REPO: unreadable pull request list")
+        return 0
+    fi
+
+    local pr num title bot label draft mergeable head files diff key source status
+    while IFS= read -r pr; do
+        [[ -n "$pr" ]] || continue
+        num="$(jq -r '.number // ""' <<<"$pr")"
+        [[ "$num" =~ ^[1-9][0-9]{0,9}$ ]] || continue
+        bot="$(bot_name "$(jq -r '.author.login // ""' <<<"$pr")")"
+        # PRs from people and unknown bots are not candidates at all.
+        [[ -n "$bot" ]] || continue
+
+        title="$(jq -r '.title // ""' <<<"$pr")"
+        label="${REPO}#${num} $(sanitize "$title")"
+        draft="$(jq -r '.isDraft' <<<"$pr")"
+        mergeable="$(jq -r '.mergeable // ""' <<<"$pr")"
+        head="$(jq -r '.headRefOid // ""' <<<"$pr")"
+        files="$(jq -r '.files[]?.path' <<<"$pr")"
+
+        if [[ "$draft" != false ]]; then
+            auto_skip "$label" "draft"
+            continue
+        fi
+        if [[ "$mergeable" != MERGEABLE ]]; then
+            auto_skip "$label" "mergeable is $(sanitize "${mergeable:-unknown}")"
+            continue
+        fi
+        if [[ ! "$head" =~ ^[0-9a-f]{40}$ ]]; then
+            auto_skip "$label" "head commit unknown"
+            continue
+        fi
+        if [[ -z "$(parse_update_title "$title")" ]]; then
+            auto_skip "$label" "title is not a single-dependency update"
+            continue
+        fi
+        if touches_lockfile <<<"$files"; then
+            auto_skip "$label" "touches a lockfile, needs a human"
+            continue
+        fi
+        if ! diff="$(gh pr diff "$num" --repo "$REPO" 2>/dev/null)"; then
+            auto_skip "$label" "could not fetch the diff"
+            continue
+        fi
+        key="$(update_key "$bot" "$title" "$diff")"
+        if [[ -z "$key" ]]; then
+            auto_skip "$label" "diff has no changed lines"
+            continue
+        fi
+        find_approval "$key" "$REPO" "$candidates" "$me"
+        source="$AUTO_SOURCE"
+        if [[ -z "$source" ]]; then
+            auto_skip "$label" "no matching prior approval"
+            continue
+        fi
+        status="$(checks_status "$num")" || status=""
+        if [[ "$status" != passing ]]; then
+            auto_skip "$label" "checks ${status:-could not be determined}"
+            continue
+        fi
+
+        if [[ "$DRY_RUN" == true ]]; then
+            AUTO_MERGED+=("$label (approved in $(sanitize "$source"))")
+            continue
+        fi
+        if ! approve_pr "$num" --repo "$REPO"; then
+            AUTO_FAILED+=("$label: approve failed")
+            continue
+        fi
+        if ! merge_pr --head "$head" "$num" --repo "$REPO"; then
+            AUTO_FAILED+=("$label: merge failed")
+            continue
+        fi
+        AUTO_MERGED+=("$label (approved in $(sanitize "$source"))")
+    done <<<"$rows"
+}
+
+auto_summary() {
+    local verb="Merged"
+    [[ "$DRY_RUN" == true ]] && verb="Would merge"
+    local entry
+    echo
+    printf '%s\n' "${BOLD}${verb} (${#AUTO_MERGED[@]})${RESET}"
+    for entry in ${AUTO_MERGED[@]+"${AUTO_MERGED[@]}"}; do
+        printf '  %s\n' "${GREEN}✓${RESET} $entry"
+    done
+    printf '%s\n' "${BOLD}Skipped, left open (${#AUTO_SKIPPED[@]})${RESET}"
+    for entry in ${AUTO_SKIPPED[@]+"${AUTO_SKIPPED[@]}"}; do
+        printf '  %s\n' "${YELLOW}-${RESET} $entry"
+    done
+    printf '%s\n' "${BOLD}Failed, left open (${#AUTO_FAILED[@]})${RESET}"
+    for entry in ${AUTO_FAILED[@]+"${AUTO_FAILED[@]}"}; do
+        printf '  %s\n' "${RED}✗${RESET} $entry"
+    done
+}
+
+cmd_auto() {
+    if [[ -z "$AUTO_OWNER" && -z "$AUTO_REPOS" ]]; then
+        log_error "gh amp auto needs an explicit scope: --owner OWNER or --repos OWNER/REPO,..."
+        return 1
+    fi
+    if [[ -n "$REPO" ]]; then
+        log_error "gh amp auto takes --repos instead of -R/--repo"
+        return 1
+    fi
+
+    local scope
+    scope="$(auto_scope_repos)" || return 1
+    if [[ -z "$scope" ]]; then
+        log_error "No repositories in scope"
+        return 1
+    fi
+
+    local me
+    me="$(gh api user --jq '.login' 2>/dev/null)" || me=""
+    if [[ -z "$me" ]]; then
+        log_error "Could not determine the current GitHub user"
+        return 1
+    fi
+
+    [[ "$DRY_RUN" == true ]] && log_info "Dry run: nothing will be approved or merged"
+    log_info "Collecting prior reviews by $(sanitize "$me")..."
+    local candidates
+    candidates="$(build_approval_candidates "$scope")"
+    log_info "Found $(grep -c . <<<"$candidates" || true) reviewed single-dependency bot PR(s)"
+
+    AUTO_MERGED=()
+    AUTO_SKIPPED=()
+    AUTO_FAILED=()
+    AUTO_KEY_CACHE=""
+    local repo
+    while IFS= read -r repo; do
+        [[ -n "$repo" ]] || continue
+        log_info "Checking ${repo}..."
+        auto_repo "$repo" "$candidates" "$me"
+    done <<<"$scope"
+
+    auto_summary
+    (( ${#AUTO_FAILED[@]} == 0 ))
+}
+
 select_pr() {
     local prs
     prs="$(fetch_prs_json)"
@@ -923,6 +1389,15 @@ approve_pr() {
 }
 
 merge_pr() {
+    # merge_pr [--head SHA] PR [REPO_ARGS...]
+    # With --head, the merge is pinned to that commit via
+    # --match-head-commit: if anything was pushed after the PR was checked,
+    # GitHub refuses the merge instead of merging unchecked code (issue #74).
+    local head_args=()
+    if [[ "${1:-}" == --head ]]; then
+        head_args=(--match-head-commit "$2")
+        shift 2
+    fi
     local pr_number="$1"
     shift
     local repo_args=("$@")
@@ -939,7 +1414,7 @@ merge_pr() {
     esac
 
     log_info "Merging PR #${pr_number} (strategy: ${MERGE_STRATEGY})..."
-    if gh pr merge "$pr_number" ${repo_args[@]+"${repo_args[@]}"} "$merge_flag" --delete-branch; then
+    if gh pr merge "$pr_number" ${repo_args[@]+"${repo_args[@]}"} "$merge_flag" ${head_args[@]+"${head_args[@]}"} --delete-branch; then
         log_success "PR #${pr_number} merged"
     else
         log_error "Failed to merge PR #${pr_number}"
@@ -1017,7 +1492,7 @@ main() {
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            list|status|review)
+            list|status|review|auto)
                 if [[ -n "$command" ]]; then
                     echo "Error: Multiple subcommands given: $command and $1" >&2
                     usage
@@ -1069,6 +1544,20 @@ main() {
                 MERGE_STRATEGY="$2"
                 shift 2
                 ;;
+            --owner)
+                validate_flag_value "$@"
+                AUTO_OWNER="$2"
+                shift 2
+                ;;
+            --repos)
+                validate_flag_value "$@"
+                AUTO_REPOS="$2"
+                shift 2
+                ;;
+            --dry-run)
+                DRY_RUN=true
+                shift
+                ;;
             *)
                 if [[ -z "$command" ]]; then
                     echo "Error: Unknown argument: $1" >&2
@@ -1086,7 +1575,20 @@ main() {
         esac
     done
 
+    # The automated-mode flags mean nothing to the interactive commands;
+    # refusing them keeps a stray --dry-run from looking like a safety net
+    # on a command that ignores it.
+    if [[ "$command" != auto && ( -n "$AUTO_OWNER" || -n "$AUTO_REPOS" || "$DRY_RUN" == true ) ]]; then
+        echo "Error: --owner, --repos, and --dry-run only apply to the auto command" >&2
+        usage
+        exit 1
+    fi
+
     case "$command" in
+        auto)
+            check_dependencies
+            cmd_auto
+            ;;
         list)
             check_dependencies
             cmd_list
