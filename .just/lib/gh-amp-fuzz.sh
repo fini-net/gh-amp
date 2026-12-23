@@ -14,6 +14,12 @@
 #     of failing|pending|passing, or nothing at all for no-signal shapes
 #     (empty input, empty array, non-array or malformed JSON); fail/cancel
 #     beats pending beats pass regardless of element order or repetition
+#   - bot_name(): prints renovate, dependabot, or nothing
+#   - parse_update_title(): a parse is "dependency|old|new" in the narrow
+#     character classes (never a separator, tab, or control byte), and
+#     bot-shaped titles built from random names round-trip
+#   - update_key(): deterministic; blind to reordering, indentation, and
+#     context lines; changed by any new added line (gh amp auto, issue #74)
 #
 # Usage: gh-amp-fuzz.sh [duration] (default 30s; suffixes like 10m work)
 set -euo pipefail
@@ -220,6 +226,35 @@ rand_bucket_json() {
     printf '%s %s' "$expected" "$json"
 }
 
+rand_title() {
+    # Titles shaped like bot PR titles with hostile pieces spliced in, plus
+    # raw soup. Prints "<expected> <title>" where expected is the parse a
+    # clean template must produce, or "?" when only the shape is checked.
+    local dep="dep$(( RANDOM % 50 ))/x.$(( RANDOM % 9 ))"
+    local old="$(( RANDOM % 9 )).$(( RANDOM % 20 ))"
+    local new="v$(( RANDOM % 9 )).$(( RANDOM % 20 ))"
+    case $(( RANDOM % 7 )) in
+        0) printf '%s Bump %s from %s to %s' "$dep|$old|$new" "$dep" "$old" "$new" ;;
+        1) printf '%s Update dependency %s to %s' "$dep||$new" "$dep" "$new" ;;
+        2) printf '%s chore(deps): update %s action to %s' "$dep||$new" "$dep" "$new" ;;
+        3) printf '? Bump %s from %s to %s' "$dep$(rand_printable)" "$old" "$new$(rand_printable)" ;;
+        4) printf '? %s' "$(rand_printable)" ;;
+        # Soup confined to one field, so a loosened class for that field
+        # alone is what the shape check sees.
+        5) printf '? Update dependency %s to %s' "$dep" "$new$(rand_printable)" ;;
+        6) printf '? Bump %s from %s to %s' "$dep" "$old$(rand_printable)" "$new" ;;
+    esac
+}
+
+rand_diff_lines() {
+    # A handful of +/- change lines for update_key's properties.
+    local n=$(( RANDOM % 4 + 1 )) i
+    for (( i = 0; i < n; i++ )); do
+        printf '%suses: dep%s@%s # v%s\n' "$( (( RANDOM % 2 )) && echo + || echo -)" \
+            "$(( RANDOM % 30 ))" "$(( RANDOM ))" "$(( RANDOM % 9 ))"
+    done
+}
+
 # --- oracles ---------------------------------------------------------------
 
 check_sanitize() {
@@ -352,11 +387,65 @@ check_classify_soup() {
     return 0
 }
 
+check_bot_name() {
+    local out
+    out="$(bot_name "$1")"
+    if [[ ! "$out" =~ ^(renovate|dependabot)?$ ]]; then
+        echo "FAIL iter=$iter: bot_name emitted $(printf '%q' "$out") for $(printf '%q' "$1")"
+        fail=1
+        return 1
+    fi
+    return 0
+}
+
+check_parse_title() {
+    local expected="$1" title="$2"
+    local out
+    out="$(parse_update_title "$title")"
+    local name='[A-Za-z0-9@][A-Za-z0-9@/._-]*'
+    local ver='[vV]?[0-9A-Za-z][0-9A-Za-z.+_-]*'
+    local shape="^${name}\\|(${ver})?\\|${ver}\$"
+    if [[ -n "$out" && ! "$out" =~ $shape ]]; then
+        echo "FAIL iter=$iter: parse_update_title emitted $(printf '%q' "$out") for $(printf '%q' "$title")"
+        fail=1
+        return 1
+    fi
+    if [[ "$expected" != "?" && "$out" != "$expected" ]]; then
+        echo "FAIL iter=$iter: parse_update_title $(printf '%q' "$title") -> $(printf '%q' "$out"), want $(printf '%q' "$expected")"
+        fail=1
+        return 1
+    fi
+    return 0
+}
+
+check_update_key() {
+    # Properties over a random change set: the key ignores line order,
+    # indentation, trailing blanks, headers, and context, but an added
+    # line nobody has seen before always changes it.
+    local lines="$1"
+    local title='Update dependency dep to v2'
+    local plain shuffled k1 k2 k3
+    plain="$(printf 'diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n%s' "$lines")"
+    shuffled="$(printf 'diff --git a/g b/g\nindex 1..2\n--- a/g\n+++ b/g\n@@ -9 +9 @@\n context\n%s\n' \
+        "$(printf '%s\n' "$lines" | sed 's/^\([+-]\)/\1    /; s/$/  /' | awk 'BEGIN{srand(42)} {print rand() "\t" $0}' | sort | cut -f2-)")"
+    k1="$(update_key renovate "$title" "$plain")"
+    k2="$(update_key renovate "$title" "$shuffled")"
+    k3="$(update_key renovate "$title" "$plain"$'\n'"+fuzz-unique-$iter")"
+    if [[ -z "$k1" || "$k1" != "$k2" || "$k1" == "$k3" ]]; then
+        echo "FAIL iter=$iter: update_key properties broke for change set:"
+        printf '%s\n' "$lines" | sed 's/^/    /'
+        printf '    k1=%s\n    k2=%s\n    k3=%s\n' "$k1" "$k2" "$k3"
+        fail=1
+        return 1
+    fi
+    return 0
+}
+
 # --- loop ------------------------------------------------------------------
 
 echo "Fuzzing gh-amp helpers for $DURATION (seed 42)..."
 while (( $(date +%s) < deadline )); do
-    (( iter++ ))
+    iter=$(( iter + 1 ))  # not (( iter++ )): that is status 1 at 0, fatal under set -e
 
     check_sanitize "$(rand_printable)" || break
     check_sanitize "$(rand_number)" || break
@@ -367,6 +456,11 @@ while (( $(date +%s) < deadline )); do
     check_classify_buckets "${gen%% *}" "${gen#* }" || break
     check_classify_soup "$(rand_printable)" || break
     check_classify_soup "$(rand_number)" || break
+    check_bot_name "$(rand_printable)" || break
+    check_bot_name "app/$(rand_printable)" || break
+    gen="$(rand_title)"
+    check_parse_title "${gen%% *}" "${gen#* }" || break
+    check_update_key "$(rand_diff_lines)" || break
 done
 
 if (( fail )); then
